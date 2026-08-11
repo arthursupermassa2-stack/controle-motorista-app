@@ -1,36 +1,100 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-import os
 from datetime import date
+from sqlalchemy import create_engine, text
 
-st.set_page_config(page_title="Controle de Ganhos - Motorista", page_icon="🚗", layout="wide")
+# Configuração da página
+st.set_page_config(
+    page_title="Controle de Ganhos - Motorista",
+    page_icon="🚗",
+    layout="wide"
+)
 
-ARQUIVO_CSV = "ganhos_motorista.csv"
+# String de conexão obtida do Streamlit Secrets (ou fallback seguro)
+URL_PADRAO = "postgresql://neondb_owner:npg_vw05AnhcHYUV@ep-plain-rain-aycqlanv.c-5.us-east-2.aws.neon.tech/neondb?sslmode=require"
 
+if "DATABASE_URL" in st.secrets:
+    DATABASE_URL = st.secrets["DATABASE_URL"]
+else:
+    DATABASE_URL = URL_PADRAO
+
+# Conexão com o banco via SQLAlchemy
+@st.cache_resource
+def get_engine():
+    return create_engine(DATABASE_URL)
+
+engine = get_engine()
+
+# Função para criar a tabela no Neon se não existir
+def inicializar_banco():
+    query = text("""
+        CREATE TABLE IF NOT EXISTS ganhos_motorista (
+            id SERIAL PRIMARY KEY,
+            data DATE NOT NULL,
+            app VARCHAR(50) NOT NULL,
+            ganhos_brutos NUMERIC(10, 2) NOT NULL,
+            horas_trabalhadas NUMERIC(5, 2) NOT NULL,
+            km_rodados NUMERIC(10, 2) NOT NULL,
+            combustivel NUMERIC(10, 2) NOT NULL,
+            outros_gastos NUMERIC(10, 2) NOT NULL,
+            lucro_liquido NUMERIC(10, 2) NOT NULL,
+            rs_por_km NUMERIC(10, 2) NOT NULL,
+            rs_por_hora NUMERIC(10, 2) NOT NULL
+        );
+    """)
+    with engine.begin() as conn:
+        conn.execute(query)
+
+# Executa criação da tabela
+inicializar_banco()
+
+# Função para carregar os dados do PostgreSQL
 def carregar_dados():
-    if os.path.exists(ARQUIVO_CSV):
-        df = pd.read_csv(ARQUIVO_CSV)
+    query = """
+        SELECT 
+            data AS "Data", 
+            app AS "App", 
+            ganhos_brutos AS "Ganhos_Brutos", 
+            horas_trabalhadas AS "Horas_Trabalhadas", 
+            km_rodados AS "Km_Rodados", 
+            combustivel AS "Combustivel", 
+            outros_gastos AS "Outros_Gastos", 
+            lucro_liquido AS "Lucro_Liquido", 
+            rs_por_km AS "RS_Por_Km", 
+            rs_por_hora AS "RS_Por_Hora"
+        FROM ganhos_motorista 
+        ORDER BY data DESC;
+    """
+    df = pd.read_sql_query(query, engine)
+    if not df.empty:
         df['Data'] = pd.to_datetime(df['Data']).dt.date
-        return df
-    else:
-        return pd.DataFrame(columns=[
-            "Data", "App", "Ganhos_Brutos", "Horas_Trabalhadas",
-            "Km_Rodados", "Combustivel", "Outros_Gastos",
-            "Lucro_Liquido", "RS_Por_Km", "RS_Por_Hora"
-        ])
+    return df
 
+# Função para inserir novo registro no PostgreSQL
 def salvar_registro(novo_registro):
-    df = carregar_dados()
-    df_novo = pd.DataFrame([novo_registro])
-    df = pd.concat([df, df_novo], ignore_index=True)
-    df.to_csv(ARQUIVO_CSV, index=False)
+    query = text("""
+        INSERT INTO ganhos_motorista (
+            data, app, ganhos_brutos, horas_trabalhadas, 
+            km_rodados, combustivel, outros_gastos, 
+            lucro_liquido, rs_por_km, rs_por_hora
+        ) VALUES (
+            :data, :app, :ganhos_brutos, :horas_trabalhadas, 
+            :km_rodados, :combustivel, :outros_gastos, 
+            :lucro_liquido, :rs_por_km, :rs_por_hora
+        );
+    """)
+    with engine.begin() as conn:
+        conn.execute(query, novo_registro)
 
+# Carrega os dados salvos
 df = carregar_dados()
 
+# Título Principal
 st.title("🚗 Painel de Controle de Ganhos - Motorista")
 st.markdown("Acompanhe o faturamento, gastos operacionais, lucro líquido e métricas de eficiência.")
 
+# --- BARRA LATERAL: ENTRADA DE DADOS ---
 st.sidebar.header("📝 Novo Registro")
 
 with st.sidebar.form("form_registro", clear_on_submit=True):
@@ -57,24 +121,25 @@ if btn_salvar:
         rs_por_hora = lucro_liquido / horas_trab if horas_trab > 0 else 0
         
         novo_dado = {
-            "Data": data_trab,
-            "App": app,
-            "Ganhos_Brutos": ganho_bruto,
-            "Horas_Trabalhadas": horas_trab,
-            "Km_Rodados": km_rodados,
-            "Combustivel": combustivel,
-            "Outros_Gastos": outros_gastos,
-            "Lucro_Liquido": lucro_liquido,
-            "RS_Por_Km": rs_por_km,
-            "RS_Por_Hora": rs_por_hora
+            "data": data_trab,
+            "app": app,
+            "ganhos_brutos": ganho_bruto,
+            "horas_trabalhadas": horas_trab,
+            "km_rodados": km_rodados,
+            "combustivel": combustivel,
+            "outros_gastos": outros_gastos,
+            "lucro_liquido": lucro_liquido,
+            "rs_por_km": rs_por_km,
+            "rs_por_hora": rs_por_hora
         }
         
         salvar_registro(novo_dado)
-        st.sidebar.success("Lançamento salvo com sucesso!")
+        st.sidebar.success("Lançamento salvo com sucesso no banco de dados!")
         st.rerun()
     else:
         st.sidebar.error("Informe pelo menos os Ganhos Brutos e a Quilometragem para calcular.")
 
+# --- ÁREA PRINCIPAL: DASHBOARD & INDICADORES ---
 if not df.empty:
     st.subheader("📊 Resumo do Período")
     
@@ -97,6 +162,7 @@ if not df.empty:
     
     st.divider()
     
+    # Gráficos
     st.subheader("📈 Análise de Desempenho")
     tab1, tab2 = st.tabs(["Evolução Financeira", "Desempenho por App"])
     
@@ -127,9 +193,10 @@ if not df.empty:
         
     st.divider()
     
+    # Tabela de Histórico
     st.subheader("📋 Histórico de Lançamentos")
     st.dataframe(
-        df.sort_values(by="Data", ascending=False),
+        df,
         column_config={
             "Ganhos_Brutos": st.column_config.NumberColumn("Bruto (R$)", format="R$ %.2f"),
             "Combustivel": st.column_config.NumberColumn("Combustível (R$)", format="R$ %.2f"),
@@ -142,4 +209,4 @@ if not df.empty:
         hide_index=True
     )
 else:
-    st.info("👋 Nenhum registro encontrado. Use a barra lateral à esquerda para cadastrar seu primeiro dia de trabalho!")
+    st.info("👋 Nenhum registro encontrado no banco de dados. Use a barra lateral para cadastrar seu primeiro dia!")
